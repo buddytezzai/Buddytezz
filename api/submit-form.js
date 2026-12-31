@@ -1,4 +1,5 @@
 import nodemailer from 'nodemailer';
+import { sendFanPageLeadEmail, sanitizeText, formatIST } from './_fanPageEmail.js';
 
 export default async function handler(req, res) {
   // Only allow POST requests
@@ -7,11 +8,36 @@ export default async function handler(req, res) {
   }
 
   try {
-    const { name, businessName, phone, email, service, description } = req.body;
+    const { name, businessName, phone, email, service, description, socialLink } = req.body || {};
 
     // Validate required fields
     if (!name || !email || !phone || !service) {
       return res.status(400).json({ message: 'Missing required fields' });
+    }
+
+    if (service === 'Fan page automation') {
+      const cleanName = sanitizeText(name, 120);
+      const cleanEmail = sanitizeText(email, 160);
+      const cleanPhone = sanitizeText(phone, 40);
+      const cleanSocialLink = sanitizeText(socialLink || description, 300);
+
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        return res.status(400).json({ message: 'Please enter a valid email address.' });
+      }
+
+      await sendFanPageLeadEmail({
+        name: cleanName,
+        email: cleanEmail,
+        phone: cleanPhone,
+        socialLink: cleanSocialLink,
+        dateIST: formatIST(),
+      });
+
+      return res.status(200).json({
+        success: true,
+        status: 'payment pending',
+        message: 'Lead saved and notification sent.',
+      });
     }
 
     // Create a CSV string from the data (this acts exactly like an Excel sheet when opened)

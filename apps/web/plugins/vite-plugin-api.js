@@ -4,6 +4,13 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { readFileSync } from 'node:fs';
 import Razorpay from 'razorpay';
+import {
+  sendFanPageLeadEmail,
+  sendFanPagePaymentEmailsOnce,
+  verifyRazorpayWebhookSignature,
+  sanitizeText,
+  formatIST,
+} from '../../../api/_fanPageEmail.js';
 
 // Load root .env and .env.local manually so variables are available in Vite dev server process.
 function loadRootEnv() {
@@ -61,13 +68,42 @@ export default function apiPlugin() {
         req.on('data', (chunk) => (body += chunk.toString()));
         req.on('end', async () => {
           try {
-            const { name, businessName, phone, email, service, description } =
+            const { name, businessName, phone, email, service, description, socialLink } =
               JSON.parse(body);
 
             // Validate required fields
             if (!name || !email || !phone || !service) {
               res.writeHead(400, { 'Content-Type': 'application/json' });
               res.end(JSON.stringify({ message: 'Missing required fields' }));
+              return;
+            }
+
+            if (service === 'Fan page automation') {
+              const cleanName = sanitizeText(name, 120);
+              const cleanEmail = sanitizeText(email, 160);
+              const cleanPhone = sanitizeText(phone, 40);
+              const cleanSocialLink = sanitizeText(socialLink || description, 300);
+
+              if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+                res.writeHead(400, { 'Content-Type': 'application/json' });
+                res.end(JSON.stringify({ message: 'Please enter a valid email address.' }));
+                return;
+              }
+
+              await sendFanPageLeadEmail({
+                name: cleanName,
+                email: cleanEmail,
+                phone: cleanPhone,
+                socialLink: cleanSocialLink,
+                dateIST: formatIST(),
+              });
+
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({
+                success: true,
+                status: 'payment pending',
+                message: 'Lead saved and notification sent.',
+              }));
               return;
             }
 
@@ -263,6 +299,7 @@ export default function apiPlugin() {
       // ── /api/create-order ────────────────────────────────────────────
       const PRODUCTS = {
         'ai-automation-playbook': { name: 'Personal Budget Tracker Template', priceINR: 9900, priceUSD: 199 },
+        'fan-page-automation': { name: 'Fan page automation: 20 pages (First Month)', priceINR: 2950000, inrOnly: true },
       };
 
       server.middlewares.use('/api/create-order', async (req, res) => {
@@ -275,28 +312,37 @@ export default function apiPlugin() {
         req.on('data', chunk => (body += chunk.toString()));
         req.on('end', async () => {
           try {
-            const { productId = 'ai-automation-playbook', currency = 'INR' } = JSON.parse(body || '{}');
+            const { productId = 'ai-automation-playbook', currency = 'INR', buyerName, buyerEmail, buyerPhone, socialLink } = JSON.parse(body || '{}');
             const product = PRODUCTS[productId];
             if (!product) {
               res.writeHead(400, { 'Content-Type': 'application/json' });
               res.end(JSON.stringify({ message: 'Product not found.' }));
               return;
             }
+            const resolvedCurrency = product.inrOnly ? 'INR' : (currency === 'USD' ? 'USD' : 'INR');
+            const amount = resolvedCurrency === 'USD' ? product.priceUSD : product.priceINR;
             if (!process.env.RAZORPAY_KEY_ID || !process.env.RAZORPAY_KEY_SECRET) {
-              // Dev: return a mock response so UI works without real Razorpay keys
               res.writeHead(200, { 'Content-Type': 'application/json' });
               res.end(JSON.stringify({
                 orderId: 'order_DEV_' + Date.now(),
-                amount: currency === 'USD' ? product.priceUSD : product.priceINR,
-                currency: currency === 'USD' ? 'USD' : 'INR',
+                amount,
+                currency: resolvedCurrency,
                 productName: product.name,
                 keyId: 'rzp_test_REPLACE_WITH_YOUR_KEY',
               }));
               return;
             }
             const razorpay = new Razorpay({ key_id: process.env.RAZORPAY_KEY_ID, key_secret: process.env.RAZORPAY_KEY_SECRET });
-            const amount = currency === 'USD' ? product.priceUSD : product.priceINR;
-            const order = await razorpay.orders.create({ amount, currency: currency === 'USD' ? 'USD' : 'INR', receipt: `receipt_${productId}_${Date.now()}` });
+            const notes = { product_id: productId, product_name: product.name };
+            if (productId === 'fan-page-automation') {
+              notes.buyer_name = sanitizeText(buyerName, 120);
+              notes.buyer_email = sanitizeText(buyerEmail, 160);
+              notes.buyer_phone = sanitizeText(buyerPhone, 40);
+              notes.social_link = sanitizeText(socialLink, 250);
+              notes.status = 'payment pending';
+              notes.confirmation_sent = 'false';
+            }
+            const order = await razorpay.orders.create({ amount, currency: resolvedCurrency, receipt: `receipt_${productId}_${Date.now()}`, notes });
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ orderId: order.id, amount: order.amount, currency: order.currency, productName: product.name, keyId: process.env.RAZORPAY_KEY_ID }));
           } catch (err) {
@@ -326,9 +372,8 @@ export default function apiPlugin() {
         req.on('data', chunk => (body += chunk.toString()));
         req.on('end', async () => {
           try {
-            const { razorpay_order_id, razorpay_payment_id, razorpay_signature, buyerName, buyerEmail, productId = 'ai-automation-playbook' } = JSON.parse(body || '{}');
+            const { razorpay_order_id, razorpay_payment_id, razorpay_signature, buyerName, buyerEmail, buyerPhone, socialLink, productId = 'ai-automation-playbook' } = JSON.parse(body || '{}');
             const keySecret = process.env.RAZORPAY_KEY_SECRET;
-            // In dev without keys, skip signature check
             if (keySecret) {
               const expected = crypto.createHmac('sha256', keySecret).update(`${razorpay_order_id}|${razorpay_payment_id}`).digest('hex');
               if (expected !== razorpay_signature) {
@@ -336,6 +381,28 @@ export default function apiPlugin() {
                 res.end(JSON.stringify({ message: 'Payment signature mismatch.' }));
                 return;
               }
+            }
+            if (productId === 'fan-page-automation') {
+              await sendFanPagePaymentEmailsOnce({
+                orderId: razorpay_order_id,
+                paymentId: razorpay_payment_id,
+                name: buyerName,
+                email: buyerEmail,
+                phone: buyerPhone,
+                socialLink,
+                dateIST: formatIST(),
+              });
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({
+                success: true,
+                status: 'paid',
+                message: 'Payment verified.',
+                orderId: razorpay_order_id,
+                paymentId: razorpay_payment_id,
+                buyerEmail,
+                buyerName,
+              }));
+              return;
             }
             const product = PRODUCTS[productId] || PRODUCTS['ai-automation-playbook'];
             const token = generateDownloadToken(productId, buyerEmail);
@@ -351,6 +418,69 @@ export default function apiPlugin() {
             res.end(JSON.stringify({ message: 'Payment verified and email sent.' }));
           } catch (err) {
             console.error('[api/verify-payment]', err);
+            res.writeHead(500, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ message: err.message }));
+          }
+        });
+      });
+
+      // ── /api/razorpay-webhook ────────────────────────────────────────
+      server.middlewares.use('/api/razorpay-webhook', async (req, res) => {
+        if (req.method !== 'POST') {
+          res.writeHead(405, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ message: 'Method Not Allowed' }));
+          return;
+        }
+        let rawBody = '';
+        req.on('data', chunk => (rawBody += chunk.toString()));
+        req.on('end', async () => {
+          try {
+            const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET;
+            if (!webhookSecret) {
+              res.writeHead(500, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ message: 'Webhook secret not configured.' }));
+              return;
+            }
+            const signature = req.headers['x-razorpay-signature'];
+            if (!verifyRazorpayWebhookSignature(rawBody, signature, webhookSecret)) {
+              res.writeHead(400, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ message: 'Invalid webhook signature.' }));
+              return;
+            }
+            const event = JSON.parse(rawBody);
+            if (event?.event !== 'payment.captured' && event?.event !== 'order.paid') {
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ received: true, ignored: event?.event }));
+              return;
+            }
+            const paymentEntity = event?.payload?.payment?.entity || {};
+            const orderEntity = event?.payload?.order?.entity || {};
+            const orderId = paymentEntity.order_id || orderEntity.id;
+            const paymentId = paymentEntity.id;
+            let notes = orderEntity.notes || paymentEntity.notes || {};
+            if ((!notes.product_id || !notes.buyer_email) && process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET && orderId) {
+              const razorpay = new Razorpay({ key_id: process.env.RAZORPAY_KEY_ID, key_secret: process.env.RAZORPAY_KEY_SECRET });
+              const order = await razorpay.orders.fetch(orderId);
+              notes = { ...notes, ...(order?.notes || {}) };
+            }
+            if (notes.product_id !== 'fan-page-automation') {
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ received: true, ignored: 'other_product' }));
+              return;
+            }
+            const result = await sendFanPagePaymentEmailsOnce({
+              orderId,
+              paymentId,
+              name: notes.buyer_name,
+              email: notes.buyer_email || paymentEntity.email,
+              phone: notes.buyer_phone || paymentEntity.contact,
+              socialLink: notes.social_link,
+              dateIST: formatIST(),
+            });
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ received: true, status: 'paid', alreadySent: result.alreadySent }));
+          } catch (err) {
+            console.error('[api/razorpay-webhook]', err);
             res.writeHead(500, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ message: err.message }));
           }

@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import nodemailer from 'nodemailer';
 import path from 'path';
 import fs from 'fs';
+import { sendFanPagePaymentEmailsOnce, formatIST } from './_fanPageEmail.js';
 
 // Must match the product catalog in create-order.js
 const PRODUCTS = {
@@ -52,6 +53,29 @@ export default async function handler(req, res) {
     if (expectedSignature !== razorpay_signature) {
       console.warn('Payment signature mismatch — possible tampering attempt:', { razorpay_order_id });
       return res.status(400).json({ message: 'Payment verification failed. Signature mismatch.' });
+    }
+
+    if (productId === 'fan-page-automation') {
+      const { buyerPhone, socialLink } = req.body || {};
+      await sendFanPagePaymentEmailsOnce({
+        orderId: razorpay_order_id,
+        paymentId: razorpay_payment_id,
+        name: buyerName,
+        email: buyerEmail,
+        phone: buyerPhone,
+        socialLink,
+        dateIST: formatIST(),
+      });
+
+      return res.status(200).json({
+        success: true,
+        status: 'paid',
+        message: 'Payment verified.',
+        orderId: razorpay_order_id,
+        paymentId: razorpay_payment_id,
+        buyerEmail,
+        buyerName,
+      });
     }
 
     // Signature is valid — generate secure download link

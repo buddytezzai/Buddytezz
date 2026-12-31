@@ -4,6 +4,7 @@ import { BrowserRouter as Router, Routes, Route } from 'react-router-dom';
 import ScrollToTop from '@/components/ScrollToTop.jsx';
 import HomePage from '@/pages/HomePage.jsx';
 import AIAutomationPage from '@/pages/AIAutomationPage.jsx';
+import FanPageAutomationPage from '@/pages/FanPageAutomationPage.jsx';
 import SocialMediaPage from '@/pages/SocialMediaPage.jsx';
 import ContentCreationPage from '@/pages/ContentCreationPage.jsx';
 import WebsiteDevelopmentPage from '@/pages/WebsiteDevelopmentPage.jsx';
@@ -28,6 +29,7 @@ function App() {
             <Routes>
               <Route path="/" element={<HomePage />} />
               <Route path="/services/ai-automation" element={<AIAutomationPage />} />
+              <Route path="/services/ai-automation/fan-page-automation" element={<FanPageAutomationPage />} />
               <Route path="/services/social-media" element={<SocialMediaPage />} />
               <Route path="/services/content-creation" element={<ContentCreationPage />} />
               <Route path="/services/website-development" element={<WebsiteDevelopmentPage />} />

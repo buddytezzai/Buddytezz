@@ -106,7 +106,7 @@ const VideoItem = ({ videoId, title, description, isActive, onHover, onLeave }) 
   );
 };
 
-const ImageShowcase = ({ items, title, subtitle }) => {
+const ImageShowcase = ({ items, title, subtitle, featuredContent }) => {
   const [activeMedia, setActiveMedia] = useState(null);
 
   return (
@@ -133,6 +133,8 @@ const ImageShowcase = ({ items, title, subtitle }) => {
             </motion.p>
           )}
         </div>
+
+        {featuredContent && <div className="mb-10">{featuredContent}</div>}
 
         <div className={`grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8`}>
           {items.map((item, index) => (
